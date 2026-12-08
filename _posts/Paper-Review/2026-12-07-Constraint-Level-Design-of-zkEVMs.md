@@ -20,9 +20,9 @@ math: true
 
 ### TL;DR
 
-Ethereum은 모든 Node가 모든 Transaction을 다시 실행해 결과를 검증한다. zkEVM(Zero-Knowledge Ethereum Virtual Machine)은 EVM(Ethereum Virtual Machine) 실행이 올바르다는 ZKP(Zero-Knowledge Proof)를 만들어, 재실행을 증명 검증으로 바꾼다. 그런데 EVM은 순차 실행과 Dynamic Control Flow를 전제로 설계되었고, ZKP는 계산을 미리 고정된 Circuit의 저차 다항식 Constraint로 표현해야 한다. 두 요구가 충돌한다.
+Ethereum의 Full Node는 Block에 담긴 Transaction을 다시 실행해 결과를 검증한다. zkEVM(Zero-Knowledge Ethereum Virtual Machine)은 EVM(Ethereum Virtual Machine) 실행이 올바르다는 ZKP(Zero-Knowledge Proof)를 만들어, 재실행을 증명 검증으로 바꾼다. 그런데 EVM은 순차 실행과 Dynamic Control Flow를 전제로 설계되었고, ZKP는 계산을 미리 고정된 Circuit의 저차 다항식 Constraint로 표현해야 한다. 두 요구가 충돌한다.
 
-이 논문은 Polygon zkEVM, zkSync Era, Scroll, Linea, Taiko가 이 충돌을 푸는 방법을 Arithmetization, Constraint Dispatch, Semantic Rewrite, Recursion의 네 층으로 나누어 비교하는 Survey다. 결론은 EVM 호환성(Type 1~4)과 증명 효율을 동시에 최적화할 수 없다는 것이다. 기법에 대한 설명은 개념 정리에 쓸 수 있다. 다만 구현체별 분류에는 논문 안에서 서로 맞지 않는 서술과 공식 자료와 다른 서술이 있고, 대상 구현체 다수가 이후 구조를 바꾸었다.
+이 논문은 Polygon zkEVM, zkSync Era, Scroll, Linea, Taiko가 이 충돌을 푸는 방법을 Arithmetization, Constraint Dispatch, Semantic Rewrite, Recursion의 네 층으로 나누어 비교하는 Survey다. 논문은 EVM 호환성(Type 1~4)과 증명 효율을 동시에 최적화할 수 없다고 결론짓는다. 이는 비교한 설계에서 관찰한 절충이며 증명된 정리는 아니다. 기법에 대한 설명은 개념 정리에 쓸 수 있으나 단순화되었거나 반례가 있는 부분이 있다. 구현체별 분류에는 논문 안에서 서로 맞지 않는 서술과 공식 자료와 다른 서술이 있고, 대상 구현체 다수가 이후 구조를 바꾸었다.
 
 <br />
 
@@ -40,7 +40,7 @@ $$
 
 - **Global State**: $\sigma$는 160-bit Address에서 Account Record(Balance, Nonce, Contract Code, Storage)로 가는 Mapping이다.
 
-- **Deterministic**: 같은 $\sigma$와 $tx$에서는 항상 같은 $\sigma'$가 나온다.
+- **Deterministic**: 같은 $\sigma$와 $tx$에서는 항상 같은 $\sigma'$가 나온다. 단, Block의 실행 환경(Timestamp, Block Number 등)과 적용되는 Fork 규칙도 같아야 한다. 논문의 식은 이 조건을 생략하고 $\delta(\sigma, tx)$로 적는다.
 
 - **Block 실행**: Block $blk = [tx_1, \dots, tx_m]$의 실행 결과는 $\delta$를 순서대로 적용한 것이다.
 
@@ -55,7 +55,7 @@ $$
 | Stack | Opcode가 연산할 값을 쌓아 두는 LIFO(Last-In-First-Out) 구조. 최대 깊이 1024, 값 하나는 256-bit | 폐기 |
 | Memory | 실행 중 임시 Data를 두는 Byte 단위 배열 | 폐기 |
 | PC(Program Counter) | Bytecode에서 현재 실행 위치 | 폐기 |
-| Gas | Opcode마다 소모되는 연산 비용 단위. 한도를 넘으면 모든 State 변경이 취소됨 | 폐기 |
+| Gas | Opcode마다 소모되는 연산 비용 단위. 한도를 넘으면 그 실행으로 생긴 State 변경이 취소됨. 발신자의 Nonce 증가와 Gas 비용 지불은 남음 | 폐기 |
 | Storage | Account마다 있는 256-bit Key-Value 저장소 | 유지 |
 
 ### How EVM Works
@@ -64,7 +64,9 @@ $$
 
     - 실행 전: Stack = [], PC = 0, Gas = 100
 
-    - 이 Program과 값은 설명을 위한 예시이며 논문에는 없다. Gas는 계산을 단순하게 하려고 모든 Opcode에 3을 썼다. 실제 SSTORE의 Gas는 훨씬 크다.
+    - 이 Program과 값은 설명을 위한 예시이며 논문에는 없다.
+
+    - Gas는 계산을 단순하게 하려고 모든 Opcode에 3을 썼다. 실제 EVM에서 PUSH1과 ADD는 3 Gas이지만, 빈 Slot에 처음 쓰는 SSTORE는 22,100 Gas다(값을 0에서 0이 아닌 값으로 바꾸는 비용 20,000과 [EIP-2929](https://eips.ethereum.org/EIPS/eip-2929)의 Cold 접근 비용 2,100의 합, [Berlin 이후 Gas 비용 정리](https://hackmd.io/@0XdFpIk7THuZuOIHC1WpuQ/ryzXaHJI_)). 실제 비용으로는 Gas 100으로 이 Program을 끝까지 실행할 수 없고, SSTORE에서 Gas가 부족해 실행으로 생긴 State 변경이 취소된다.
 
 | Step | Opcode | Stack (top → bottom) | PC | Gas | Storage |
 | --- | --- | --- | --- | --- | --- |
@@ -78,9 +80,9 @@ $$
 
 ## Re-execution Problem
 
-Ethereum의 모든 Node는 Block에 담긴 Transaction을 처음부터 끝까지 다시 실행해 결과가 맞는지 확인한다.
+Ethereum의 Full Node는 Block에 담긴 Transaction을 처음부터 끝까지 다시 실행해 결과가 맞는지 확인한다. Light Client는 Block Header만 처리하고 재실행하지 않는다([ethereum.org](https://ethereum.org/developers/docs/nodes-and-clients/light-clients/)).
 
-- 전체 처리량은 가장 성능이 낮은 Node들의 Super-Majority가 처리할 수 있는 양을 넘지 못한다.
+- 논문은 전체 처리량이 가장 성능이 낮은 Node들의 Super-Majority가 처리할 수 있는 양을 넘지 못한다고 설명한다. Protocol에 그런 규칙이 있는 것은 아니다. 처리량을 직접 제한하는 것은 Block Gas Limit과 Slot 시간이고, Node 성능은 Block을 제때 검증할 수 있는지에 영향을 준다.
 
 - 수요가 몰리면 Gas 비용이 올라 일반 사용자가 쓰기 어려워진다.
 
@@ -88,9 +90,9 @@ Ethereum의 모든 Node는 Block에 담긴 Transaction을 처음부터 끝까지
 
 ### Rollup
 
-**L2(Layer 2) Rollup**은 Transaction을 Batch로 묶어 Chain 밖에서 실행하고, Transaction Data와 결과 State Root를 L1(Layer 1)에 제출한다.
+**L2(Layer 2) Rollup**은 Transaction을 Batch로 묶어 Chain 밖에서 실행하고, Transaction Data와 결과 State Root를 L1(Layer 1)에 제출한다. Transaction Data 대신 State의 변화분(State Diff)을 제출하는 Rollup도 있으며, ZKsync Era가 그 예다([ZKsync 문서](https://docs.zksync.io/zk-stack/concepts/data-availability)).
 
-- **Optimistic Rollup**: 실행이 올바르다고 가정하고, 7일의 Challenge Window 동안 Fraud Proof가 제출되면 무효화한다.
+- **Optimistic Rollup**: 실행이 올바르다고 가정하고, Challenge Window(흔히 7일) 동안 Fraud Proof로 이의 제기가 성공하면 그 결과를 무효화한다.
 
 - **ZK Rollup**: 실행이 올바르다는 증명을 함께 제출한다. L1의 Rollup Contract는 Transaction을 다시 실행하지 않고 증명만 검증한 뒤 State Root를 갱신한다.
 
@@ -104,11 +106,11 @@ Ethereum의 모든 Node는 Block에 담긴 Transaction을 처음부터 끝까지
 
 **zkEVM**은 Ethereum의 State Transition Function $\delta$를 ZKP로 증명할 수 있는 수식 체계로 옮긴 것이다. ZK Rollup에서 "이 Batch를 실행하면 State가 $\sigma$에서 $\sigma'$로 바뀐다"를 증명하는 데 쓰인다.
 
-- **ZKP**: 증명자가 공개 입력 x에 대해 조건을 만족하는 비밀값 w(Witness)를 알고 있음을 검증자에게 증명하는 Protocol이다. 증명자는 x와 w로 Proof $\pi$를 만들고, 검증자는 x와 $\pi$만으로 수락 여부를 정한다.
+- **ZKP**: "공개 입력 x에 대해 조건을 만족하는 비밀값 w(Witness)가 존재한다"는 명제가 참임을 증명자가 검증자에게 증명하는 Protocol이다. 증명자는 x와 w로 Proof $\pi$를 만들고, 검증자는 x와 $\pi$만으로 수락 여부를 정한다.
 
     - Completeness(완전성): 정직한 증명자의 Proof는 무시할 수 있는 확률을 제외하고 수락된다.
 
-    - Soundness(건전성): 거짓 명제의 Proof는 무시할 수 있는 확률로만 수락된다.
+    - Soundness(건전성): 거짓 명제의 Proof는 무시할 수 있는 확률로만 수락된다. 증명자가 w를 실제로 알고 있다는 보장은 Knowledge Soundness라는 별도의 더 강한 성질이며, 논문의 정의에는 들어 있지 않다.
 
     - Zero Knowledge(영지식): Proof가 w를 드러내지 않는다. w를 모르는 Simulator가 검증자 관점에서 구별할 수 없는 기록을 만들 수 있다는 것으로 정의한다.
 
@@ -144,7 +146,7 @@ Ethereum의 모든 Node는 Block에 담긴 Transaction을 처음부터 끝까지
 
     각 행이 규칙을 따랐는지 확인하려면 규칙을 수식으로 바꿔야 한다. 이 과정이 **Arithmetization(산술화)**이다. 모든 규칙은 "식 = 0" 형태의 다항식 조건으로 표현하며, 이 조건 하나하나가 **Constraint(제약식)**다. Constraint 전체의 집합이 **Circuit(회로)**이다.
 
-    0번째 행의 PUSH1 0x03 (실행 전: Stack = [], PC = 0, Gas = 100). 아래 식은 원리를 보이기 위한 예시이며 논문의 식이 아니다.
+    0번째 행의 PUSH1 0x03 (실행 전: Stack = [], PC = 0, Gas = 100). 아래 식은 원리를 보이기 위한 예시이며 논문의 식이 아니다. PUSH1이 지켜야 할 규칙 가운데 세 가지만 적었다.
 
     | 대상 | Constraint | 값 대입 |
     | --- | --- | --- |
@@ -180,7 +182,9 @@ Ethereum의 모든 Node는 Block에 담긴 Transaction을 처음부터 끝까지
     f_{Gas}(x) - f_{Gas}(x+1) - 3 = 0
     $$
 
-    $f_{Gas}(x) = 97 - 3x$를 넣으면 $(97 - 3x) - (94 - 3x) - 3 = 0$으로 성립한다. Witness Polynomial은 차수가 높지만, 규칙을 나타내는 **Constraint Polynomial**은 차수가 낮다(보통 2차나 3차).
+    행 $x$와 행 $x+1$의 Gas 차이가 행 $x+1$의 Opcode 비용 3과 같다는 뜻이다. 첫 행에는 시작값 조건 $f_{Gas}(0) = 100 - 3 = 97$이 따로 붙는다. 예시에서는 모든 Opcode의 비용이 3이라서 식이 하나다. Opcode마다 규칙이 다른 실제 경우는 Solution 2의 Selector로 구분한다.
+
+    $f_{Gas}(x) = 97 - 3x$를 넣으면 $(97 - 3x) - (94 - 3x) - 3 = 0$으로 성립한다. Witness Polynomial은 차수가 높지만, 규칙을 나타내는 **Constraint Polynomial**은 차수가 낮다(보통 2차나 3차). 여기서 2차, 3차는 Trace 값에 대한 식의 차수다. 열 다항식을 대입한 결과의 차수는 열 다항식 차수의 약 2배, 3배가 된다.
 
 4. **Commit**
 
@@ -190,15 +194,15 @@ Ethereum의 모든 Node는 Block에 담긴 Transaction을 처음부터 끝까지
 
     무작위 점 $\zeta$가 정해진다. 검증자가 직접 고르는 대신, 지금까지의 Commitment를 Hash한 값을 쓴다(Fiat-Shamir Heuristic). 이것으로 증명자와 검증자가 메시지를 주고받을 필요가 없어진다.
 
-    증명자는 그 점에서의 값과, 그 값이 Commit한 다항식에서 나온 것이라는 증명을 낸다. 예를 들어 $\zeta = 7$이면 $f_{Gas}(7) = 76$을 낸다.
+    증명자는 그 점에서의 값과, 그 값이 Commit한 다항식에서 나온 것이라는 증명을 낸다. 예를 들어 $\zeta = 7$이면 $f_{Gas}(7) = 76$과 $f_{Gas}(8) = 73$을 낸다. 실제 $\zeta$는 크기가 $p$인 유한체에서 뽑은 무작위 원소이고, 7은 설명을 위한 값이다.
 
     Commit이 Challenge보다 먼저여야 한다. 점을 본 뒤에 다항식을 고를 수 있으면 증명자는 그 점에서만 맞는 다항식을 만들 수 있다.
 
 6. **검증**
 
-    검증자는 무작위 점에서 받은 값으로 Constraint 식을 평가해 확인한다. 검증자의 입력은 실행 전 State $\sigma$와 실행 후 State $\sigma'$의 Commitment, 그리고 Proof $\pi$다. 검증이 통과하면 $\sigma'$가 확정된다.
+    검증자는 무작위 점에서 받은 값으로 Constraint 식을 평가해 확인한다. 예시에서는 $76 - 73 - 3 = 0$이다. 검증자의 입력은 실행 전 State $\sigma$와 실행 후 State $\sigma'$의 Commitment, 그리고 Proof $\pi$다. 검증이 통과하면 $\sigma'$가 확정된다.
 
-    "모든 행에서 Constraint가 성립한다"를 무작위 점 하나에서 확인할 수 있는 등식으로 바꾸는 구체적인 방법은 Proof System마다 다르며, 논문은 그 세부를 다루지 않는다. 여러 다항식 사이의 관계를 Round마다 무작위 Challenge로 확인하는 틀을 **IOP(Interactive Oracle Proof)**라고 한다.
+    이 예시는 식이 모든 $x$에서 성립하는 특수한 경우라서 $\zeta = 7$에서도 그대로 0이 된다. 일반적으로 Constraint는 행 위치($x = 0, 1, 2, 3$)에서만 0이면 되므로, 행 위치가 아닌 무작위 점에서 확인할 수 있는 등식으로 바꾸는 단계가 더 필요하다. 그 구체적인 방법은 Proof System마다 다르며, 논문은 그 세부를 다루지 않는다. 여러 다항식 사이의 관계를 Round마다 무작위 Challenge로 확인하는 틀을 **IOP(Interactive Oracle Proof)**라고 한다.
 
 **한 점만 확인해도 되는 이유**
 
@@ -206,9 +210,11 @@ Ethereum의 모든 Node는 Block에 담긴 Transaction을 처음부터 끝까지
 
 - 서로 다른 두 다항식은 차수보다 많은 점에서 같은 값을 가질 수 없다.
 
-- Schwartz-Zippel Lemma: Constraint가 한 곳이라도 깨졌는데 무작위 점에서 발각되지 않을 확률은 최대 $\ell / p$다. $p$는 계산에 쓰는 유한체의 크기다.
+- Schwartz-Zippel Lemma: 0이 아닌 다항식이 무작위 점에서 0이 될 확률은 최대 (그 다항식의 차수) / $p$다. $p$는 계산에 쓰는 유한체의 크기다.
 
-    - $\ell \approx 2^{20}$, $p \approx 2^{256}$이면 $2^{-236}$보다 작다.
+    - 논문은 이 상한을 $\ell / p$로 적고, $\ell \approx 2^{20}$, $p \approx 2^{256}$이면 $2^{-236}$보다 작다고 설명한다.
+
+    - 정확히는 분자가 Trace 길이가 아니라 검사하는 다항식의 차수다. 차수가 약 $\ell$인 열 다항식 둘을 곱한 Constraint는 차수가 약 $2\ell$이다. $2^{20} / 2^{256}$은 정확히 $2^{-236}$이다. 또 이 검사 한 번의 확률이 Proof System 전체의 오류 확률을 정하지는 않는다.
 
 ### SNARK와 STARK
 
@@ -227,6 +233,8 @@ Ethereum의 모든 Node는 Block에 담긴 Transaction을 처음부터 끝까지
 
 - STARK: Hash 함수만 사용해 Post-Quantum 안전성을 가지며, 증명을 병렬화할 수 있다.
 
+- 이 구분은 논문의 단순화다. Trusted Setup이 필요 없는 SNARK도 있고(예: [Spartan](https://eprint.iacr.org/2019/550)), 증명 크기와 검증 복잡도는 Proof System과 공개 입력의 크기에 따라 달라진다.
+
 <br />
 
 ## EVM vs ZK Circuit
@@ -238,7 +246,7 @@ Ethereum의 모든 Node는 Block에 담긴 Transaction을 처음부터 끝까지
 | 1 | 실행해 봐야 경로가 정해지는 Dynamic Control Flow | Circuit은 증명 전에 고정되어야 함 |
 | 2 | 140개가 넘는 Opcode가 서로 다른 의미와 복잡도를 가짐 | 모든 행이 같은 구조이고, Constraint는 저차 다항식이어야 함 |
 | 3 | 모든 값이 256-bit이고 Bit 연산과 Keccak-256을 씀 | Constraint는 유한체의 덧셈과 곱셈으로 씀 |
-| 4 | 나중 단계가 한참 앞 단계의 결과에 의존함 | Constraint는 한 행 또는 이웃한 두 행만 묶음 |
+| 4 | 나중 단계가 한참 앞 단계의 결과에 의존함 | Gate는 미리 정한 상대 위치의 행만 묶음 |
 
 논문은 충돌을 번호로 나누지 않는다. 네 가지로 나눈 것은 이 글의 구분이며, 각 항목의 내용은 논문의 서술이다.
 
@@ -246,9 +254,11 @@ Ethereum의 모든 Node는 Block에 담긴 Transaction을 처음부터 끝까지
 
 - EVM: JUMPI는 Stack의 조건 값에 따라 다음 실행 위치가 정해짐. 어느 경로로 갈지 실행 전에 알 수 없음
 
-- Circuit: 증명 전에 완전히 고정되어야 하고, 가능한 모든 실행 경로가 미리 들어 있어야 함
+- Circuit: 증명 전에 완전히 고정되어야 함. 논문은 가능한 모든 실행 경로가 미리 Encoding되어야 한다고 설명함
 
-**→ 문제: `if (cond) { A } else { B }`가 있으면 A와 B를 모두 Circuit에 넣어야 하고, Loop는 전부 펼쳐야 함. 실행되지 않은 경로에도 증명 비용이 듦**
+**→ 문제 (논문의 설명): `if (cond) { A } else { B }`가 있으면 A와 B를 모두 Circuit에 넣어야 하고, Loop는 전부 펼쳐야 함. 실행되지 않은 경로에도 증명 비용이 듦**
+
+- 이 설명은 Program마다 Circuit을 따로 만드는 방식에 해당함. Virtual Machine 방식의 Circuit은 "한 단계의 실행 규칙"만 고정하고, 실제로 실행한 경로를 Trace에 기록함. 이 경우 분기의 양쪽을 넣거나 Loop를 펼칠 필요가 없음 ("검토"에서 다룸)
 
 #### 충돌 2: 불규칙한 Opcode vs 균일한 저차 Constraint
 
@@ -256,7 +266,7 @@ Ethereum의 모든 Node는 Block에 담긴 Transaction을 처음부터 끝까지
 
 - Circuit: 모든 행이 같은 열 구조를 가지고, 각 행에서 어떤 Opcode가 실행되었는지도 Constraint로 증명해야 함
 
-- Circuit: Constraint Polynomial은 차수가 낮아야 함. 검증자의 계산량이 차수에 비례하기 때문
+- Circuit: Constraint Polynomial은 차수가 낮아야 함. 논문은 검증자의 계산량이 차수에 비례한다고 설명함
 
     - 논문의 예: 100차 Constraint는 2차 Constraint보다 50배의 연산이 필요
 
@@ -286,7 +296,7 @@ Ethereum의 모든 Node는 Block에 담긴 Transaction을 처음부터 끝까지
 
     - 예시에서 4번째 행의 SSTORE가 저장하는 7은 2번째 행의 ADD가 만든 값
 
-- Circuit: Constraint는 한 행 안의 값 또는 이웃한 두 행의 값만 묶음
+- Circuit: Gate 형태의 Constraint는 미리 정한 상대 위치(같은 행, 이웃한 행 등)의 값만 묶음. 실행 중에 정해지는 임의의 먼 행은 Gate로 가리킬 수 없음
 
     - 논문: 단계 $i$의 읽기가 그보다 앞선 단계 $i'$의 쓰기에 의존하는 관계는 행 단위 Constraint로 표현할 수 없음
 
@@ -319,7 +329,9 @@ $$
 
 - 예: $c = a + b$는 $z = (1, a, b, c)$에 계수 $(0,1,1,0)$, $(1,0,0,0)$, $(0,0,0,1)$을 주어 $(a + b) \times 1 = c$로 씀
 
-**한계**
+    - 예시의 ADD에 대입: $z = (1, 4, 3, 7)$이면 $(4 + 3) \times 1 = 7$
+
+**한계 (논문의 설명)**
 
 - **Constraint 폭증**: Opcode의 논리를 매 단계 통째로 펼쳐야 함. 충돌 3의 수치가 이 형식에서 나온 값
 
@@ -349,9 +361,15 @@ $$
 
     - $T_{cond} = 1$: 뒤쪽 항만 남아 PC가 목적지와 같아야 함
 
+    - $T_{cond}$는 0 또는 1만 가지는 값임. 실제 JUMPI의 조건은 256-bit 값이고 0이 아니면 Jump함. 따라서 $T_{cond}$를 "조건 값이 0이 아닌가"를 나타내는 Boolean으로 두고 원래 조건 값과 잇는 Constraint가 따로 필요함. 목적지가 유효한 JUMPDEST인지도 따로 확인해야 함([Execution Specs](https://ethereum.github.io/execution-specs/diffs/prague/osaka/vm/instructions/control_flow.py.html)). 논문의 식은 이 부분을 생략함
+
+    - 값 대입(설명용): PC = 10에 있는 JUMPI의 목적지가 20일 때, 조건이 1이고 다음 PC가 20이면 $0 \times (20 - 10 - 1) + 1 \times (20 - 20) = 0$으로 통과함. 조건이 1인데 다음 PC가 11이면 $0 \times (11 - 10 - 1) + 1 \times (11 - 20) = -9$로 0이 아니므로 통과하지 못함
+
 3. **Lookup Argument**: Witness 값이 미리 정해 둔 Table 안에 있다는 것을 증명 (충돌 3)
 
     - 256-bit 값을 32개 Byte로 쪼개는 예: Bit 단위로는 289개, Lookup을 쓰면 각 Byte가 Table $\{0, 1, \dots, 255\}$ 안에 있다는 Lookup 32개와 재구성 1개로 33개 (약 9분의 1)
+
+    - 예시의 값 7에 대입: 가장 낮은 Byte는 7(Bit로 00000111)이고 나머지 Byte 31개는 0. Lookup 방식에서는 7과 0이 Table에 있다는 것과, Byte들을 다시 합치면 7이 된다는 것만 보이면 됨
 
     - 주의: Lookup은 값이 Table에 있다는 것만 증명함. Table의 내용이 올바른지는 증명하지 않음
 
@@ -404,6 +422,8 @@ $$
 | Control Flow | 수동 분기 | Selector 논리 | 산술적 활성화 |
 | Recursion | 미지원 | Verifier를 직접 삽입 | 자체 지원 |
 | zkEVM 사용 | 없음 | 널리 사용 | 없음 (zkVM에서 사용) |
+
+이 표는 논문의 정리다. "R1CS는 Recursion 미지원"과 "AIR는 zkEVM에서 쓰이지 않음"에는 반례가 있다("검토"에서 다룸).
 
 <br />
 
@@ -475,7 +495,7 @@ Why 이 구조로 Step 1의 문제가 해결되는가?
 
 #### Step 4: ROM-Based Dispatch
 
-**→ 문제: Selector 방식과 Sparse 방식은 행 순서대로 실행함. 분기는 양쪽 경로를 모두 Encoding하고 쓰지 않는 쪽을 가려야 하며, Loop는 전부 펼쳐야 함 (충돌 1)**
+**→ 문제 (논문의 설명): Selector 방식과 Sparse 방식은 행 순서대로 실행함. 분기는 양쪽 경로를 모두 Encoding하고 쓰지 않는 쪽을 가려야 하며, Loop는 전부 펼쳐야 함 (충돌 1)**
 
 **⇒ 해결: Program을 ROM(Read-Only Memory) Table로 Commit하고, PC로 조회함**
 
@@ -493,9 +513,13 @@ Why 이 구조로 Step 1의 문제가 해결되는가?
 | 5 | PUSH1 0x00 |
 | 7 | SSTORE |
 
+- 예시의 다섯 단계는 실행 전 PC 값 0, 2, 4, 5, 7로 ROM을 조회함. Execution Trace 표의 PC 열은 실행 후 값(2, 4, 5, 7, 8)이므로, 조회에는 한 행 앞의 값을 씀
+
+- 이 Program에는 Jump가 없어서 Selector 방식과 Trace가 같음. 차이는 JUMP나 JUMPI가 있을 때 생김. PC가 목적지 Address로 바뀌면 그 Address의 Instruction을 조회하면 됨
+
 Why 이 구조로 Step 4의 문제가 해결되는가?
 
-- PC가 어디로 가든 그 Address의 Instruction을 가져오면 됨 → 임의의 Address로 Jump 가능
+- PC가 어디로 가든 그 Address의 Instruction을 가져오면 됨 → 논문은 임의의 Address로 Jump할 수 있다고 설명함 (EVM에서는 유효한 JUMPDEST로만 Jump할 수 있음)
 
 - 실제로 실행한 경로만 Trace에 남음
 
@@ -513,6 +537,8 @@ Why 이 구조로 Step 4의 문제가 해결되는가?
 | 분기 처리 | 양쪽 Encoding | 양쪽 Encoding | 실행한 쪽만 |
 | Program 감사 가능성 | Witness에 암묵적 | Witness에 암묵적 | ROM Table로 명시 |
 | 논문이 든 예 | Scroll, Polygon | Taiko, Linea | Linea |
+
+이 표는 논문의 분류다. Selector 방식의 "Trace 길이: 모든 경로"와 "분기 처리: 양쪽 Encoding"은 논문이 예로 든 구현의 문서와 맞지 않는다("검토"에서 다룸).
 
 <br />
 
@@ -544,7 +570,11 @@ EVM의 실행 방식을 그대로 옮기면 Constraint가 듬성듬성하고 차
 
 2. Table을 $(addr, timestamp)$ 순으로 정렬 → 같은 Address에 대한 접근이 시간순으로 모임
 
-3. 정렬된 Table에서 각 읽기가 같은 Address에 대한 앞선 쓰기와 같은 값을 가지는지 확인
+3. 정렬된 Table에서 각 읽기가 같은 Address에 대한 가장 최근 쓰기와 같은 값을 가지는지 확인
+
+    - 논문은 "앞선 쓰기"라고만 적음. 같은 Address에 3을 쓰고 7을 썼다면 다음 읽기는 7이어야 하므로 "가장 최근 쓰기"가 정확함
+
+    - EVM의 Memory는 Call마다 따로 있고 0으로 초기화됨. 따라서 같은 Call 안의 접근끼리 비교해야 하고, 쓴 적 없는 Address의 읽기는 0이어야 함
 
 4. Main Trace는 자신의 Memory 접근이 이 Table에 있다는 것만 Lookup으로 증명
 
@@ -657,6 +687,8 @@ $$
 
 - Base Proof는 병렬로 만들 수 있음
 
+위 두 식은 Proof가 유효한지만 검사한다. 여러 Batch를 하나의 연속된 실행으로 이으려면 앞 Batch의 종료 State Root와 뒤 Batch의 시작 State Root가 같다는 조건이 더 필요하다. 논문의 식에는 이 조건이 적혀 있지 않다.
+
 #### 비용 비교
 
 $C$의 비용을 $c$, $V$의 비용을 $v$라 하면 논문은 다음과 같이 비교한다.
@@ -672,7 +704,7 @@ Horizontal 쪽 식에는 문제가 있다("검토"에서 다룸).
 
 ## zkEVM Design Spectrum
 
-Solution 1~4의 기법 중 일부는 EVM의 의미를 유지하고, 일부는 바꾼다. 얼마나 바꾸는지에 따라 zkEVM을 다섯 Type으로 나눈다. 호환성이 높을수록 증명 비용이 크다. 아래는 논문의 정의다.
+Solution 1~4의 기법 중 일부는 EVM의 의미를 유지하고, 일부는 바꾼다. Ethereum의 실행을 얼마나 그대로 재현하는지에 따라 zkEVM을 다섯 Type으로 나눈다. 논문은 호환성이 높을수록 증명 비용이 크다고 정리한다. 아래는 논문의 정의다.
 
 | | Type 1 | Type 2 | Type 2.5 | Type 3 | Type 4 |
 | --- | --- | --- | --- | --- | --- |
@@ -706,6 +738,8 @@ Solution 1~4의 기법 중 일부는 EVM의 의미를 유지하고, 일부는 �
 | IR 기반 Rewrite | IR의 실행을 증명 | Type 1과 2에는 부적합 |
 | Register 기반 Stack | Stack 의미 상실 | Type 4 |
 
+이 표는 논문의 대응이다. Type을 정하는 기준은 내부에서 IR이나 Register를 쓰는지가 아니라, 원래의 Bytecode와 밖에서 관찰되는 실행 결과, Gas 규칙을 얼마나 보존하는지다("검토"에서 다룸).
+
 ## zkEVM vs zkVM
 
 **zkVM**은 EVM과 무관한 자체 Instruction Set을 실행한다. EVM과 비슷한 동작은 Solidity나 Yul을 zkVM Program으로 옮기거나, EVM Interpreter를 zkVM 위에서 돌려서 얻는다.
@@ -720,7 +754,11 @@ Solution 1~4의 기법 중 일부는 EVM의 의미를 유지하고, 일부는 �
 
 - 논문은 zkEVM이 EVM의 의미를 Constraint로 Encoding하므로 의미 위반이 증명 단계에서 걸러진다고 설명함
 
-- zkVM의 Proof는 "zkVM Instruction이 올바르게 실행되었다"만 보장함. Compiler나 Runtime에 Bug가 있으면 잘못된 계산에 대해서도 유효한 Proof가 나옴
+- zkVM의 Proof는 "zkVM Instruction이 올바르게 실행되었다"만 보장함. 논문은 Compiler나 Runtime에 Bug가 있으면 잘못된 계산에 대해서도 유효한 Proof가 나온다고 설명함
+
+    - 어디의 Bug인지에 따라 다름. Trace를 만드는 쪽이 zkVM 규칙에 어긋난 값을 쓰면, Constraint가 올바르고 Proof System이 Sound한 한 그 Proof는 통과하지 못함
+
+    - 증명 대상인 Program(예: zkVM 위에서 도는 EVM Interpreter)이나 그것을 만든 Compiler가 잘못되었다면, zkVM은 그 잘못된 Program이 zkVM 규칙대로 실행되었다는 유효한 Proof를 만듦
 
 논문이 비교한 세 zkVM
 
@@ -781,7 +819,7 @@ Solution 1~4의 기법 중 일부는 EVM의 의미를 유지하고, 일부는 �
 
 6. **Prover 탈중앙화**: 주요 L2에서 단일 운영자가 Proof를 생성함. 안전성이 아니라 Liveness에 영향
 
-7. **Privacy**: 현재 zkEVM은 Transaction Data를 전부 On-Chain에 공개함
+7. **Privacy**: 논문은 현재 zkEVM이 Transaction Data를 전부 On-Chain에 공개한다고 적음 (ZKsync Era는 Transaction Data 대신 State Diff를 공개함)
 
 8. **L2 사이의 Interoperability**: 서로 다른 Type의 zkEVM 사이에는 Proof를 합치는 표준이 없음
 
@@ -809,9 +847,9 @@ Solution 1~4의 기법 중 일부는 EVM의 의미를 유지하고, 일부는 �
 
 - **L1 검증에 필요한 증명 시간**: 응용 부분은 12초 미만이면 L1 Proof-Based Validation이 가능하다고 적음. 미해결 문제 부분은 같은 목적에 1초 미만의 증명이 필요하다고 적음
 
-- **SNARK 증명 크기**: 배경 부분은 400 B~1 kB의 상수 크기라고 적음. Recursion 비용 부분은 Aggregation 결과로 43 kB의 SNARK가 나온다고 적음
+- **SNARK 증명 크기**: 배경 부분은 400 B~1 kB의 상수 크기라고 적음. Recursion 비용 부분은 Aggregation 결과로 43 kB의 SNARK가 나온다고 적음. 서로 다른 Proof System의 수치라면 둘 다 성립할 수 있으므로 모순은 아님. 어떤 Proof System의 수치인지 밝히지 않아 비교 조건이 불명확함
 
-- **Opcode 수**: 대부분의 본문은 140개가 넘는다고 적음. PLONKish의 한계를 설명하는 부분은 수백 개라고 적음
+- **Opcode 수**: 대부분의 본문은 140개가 넘는다고 적음. PLONKish의 한계를 설명하는 부분은 수백 개라고 적음. 두 표현은 양립할 수 있으나 집계 기준이 밝혀져 있지 않음
 
 - **Type 4와 zkVM의 경계**: Type 4를 "자체 Instruction Set을 가진 zkVM에 Solidity를 Compile하는 방식"으로 정의함. 한편 Solidity를 Transpile하는 zkVM은 Bytecode, Opcode, Source 수준의 호환성이 모두 없다고 적고 Type 1~4의 범위 밖에 둠. 두 범주를 가르는 기준이 제시되지 않음
 
@@ -839,19 +877,19 @@ Solution 1~4의 기법 중 일부는 EVM의 의미를 유지하고, 일부는 �
 | Horizontal (논문의 식) | $rc + \log_2 r \times v$ | 1026.5 |
 | Horizontal (Node 수로 계산) | $rc + 2(r-1)v$ | 1535.5 |
 
-**⇒ 총 작업량으로는 Horizontal 방식이 Vertical 방식보다 크다. Horizontal 방식의 이점은 깊이가 $O(\log r)$이라는 점과 Base Proof를 병렬로 만들 수 있다는 점이다. 논문도 이 두 가지는 따로 언급한다.**
+**⇒ 논문의 비용 모형과 위 예시 값에서, 총 작업량은 Horizontal 방식이 Vertical 방식보다 크다. Horizontal 방식의 이점은 깊이가 $O(\log r)$이라는 점과 Base Proof를 병렬로 만들 수 있다는 점이다. 논문도 이 두 가지는 따로 언급한다.**
 
 **AIR의 대수적 활성화**
 
-- $(T_{op}(i) - ADD)^{p-1}$은 차수가 $p - 1$인 식
+- $(T_{op}(i) - ADD)^{p-1}$은 $T_{op}$에 대해 차수가 $p - 1$인 식. Opcode 열 다항식의 차수를 $d$라 하면, 열 다항식을 대입한 결과의 차수는 $d(p-1)$
 
-- 논문의 Parameter $p \approx 2^{256}$, $\ell \approx 2^{20}$을 그대로 쓰면, 이 Constraint를 Trace 다항식에 합성한 다항식의 차수는 약 $2^{276}$
+- 논문의 Parameter $p \approx 2^{256}$을 쓰고 $d$가 $2^{20}$ 규모라고 하면, 그 차수는 약 $2^{276}$
 
     - 논문이 Soundness의 근거로 쓰는 오류 확률의 상한은 차수를 $p$로 나눈 값. 차수가 $p$보다 크면 이 상한은 1을 넘으므로 아무것도 보장하지 않음
 
     - 평가 점은 $\mathbb{F}_p$의 원소이므로 $p$개를 넘을 수 없음. 차수가 $p$ 이상인 다항식은 평가값으로 결정되지 않음
 
-**⇒ 이 식은 원리를 보이는 예로는 성립하지만 실제 Constraint로는 쓸 수 없다. AIR에서 Constraint의 차수가 높아져도 검증자 복잡도가 실질적으로 늘지 않고 고차 관계를 효율적으로 수용한다는 논문의 설명과 맞지 않는다.** STARK에서 Constraint 차수가 증명자의 평가 영역 크기를 키운다는 점은 일반적으로 알려진 내용이지만, 이 글에서 별도 출처로 확인하지는 않았다.
+**⇒ 이 식은 원리를 보이는 예로는 성립하지만, 그대로 전개하면 저차 Constraint로 쓸 수 없다. 같은 조건은 보조 열과 여러 개의 저차 Constraint로 표현할 수 있다. AIR에서 Constraint의 차수가 높아져도 검증자 복잡도가 실질적으로 늘지 않고 고차 관계를 효율적으로 수용한다는 논문의 설명과 맞지 않는다.** STARK에서 Constraint 차수가 증명자의 평가 영역 크기를 키운다는 점은 일반적으로 알려진 내용이지만, 이 글에서 별도 출처로 확인하지는 않았다.
 
 ### 외부 자료와 다른 서술
 
@@ -879,11 +917,13 @@ Solution 1~4의 기법 중 일부는 EVM의 의미를 유지하고, 일부는 �
 
 **⇒ 두 구현체 모두 STARK Proof를 SNARK로 감싸는 구조다. 논문은 이 구조를 RISC Zero에만 Hybrid로 표기한다. 또한 Boojum의 사례는 Arithmetization의 종류(PLONKish, AIR)와 Commitment 방식(KZG, FRI)이 서로 독립된 선택임을 보여 준다. 논문은 PLONKish를 KZG와, AIR를 FRI와 묶어서 설명한다.**
 
-**Polygon zkEVM의 Dispatch**
+**Polygon zkEVM의 ROM**
 
 - 논문: Polygon을 Selector-Based로 분류하고 ROM-Based의 예로는 Linea만 듦
 
 - Polygon 문서는 Prover의 입력으로 [zkEVM의 ROM을 기술하는 파일](https://docs.polygon.technology/zkEVM/architecture/zkprover/stark-recursion/proof-generation-phase)을 들고, L2BEAT는 zkProver가 zkASM이라는 Instruction Set 위에서 EVM Transaction의 실행을 증명한다고 설명함
+
+- ROM이 있다는 사실만으로 논문의 Selector-Based 분류가 틀렸다고 할 수는 없음. 논문도 ROM이 실행할 Instruction을 정하고 Selector가 Constraint를 켜는 두 단계 구조를 설명함. 확인되는 것은 논문이 ROM-Based의 예에 Polygon을 넣지 않았다는 점까지임
 
 **Cairo의 Field와 구조**
 
@@ -913,6 +953,48 @@ Solution 1~4의 기법 중 일부는 EVM의 의미를 유지하고, 일부는 �
 
 - 두 System은 모두 zkVM임
 
+### 논문의 설명이 단순화되었거나 반례가 있는 부분
+
+**Selector 방식과 Control Flow**
+
+- 논문: Selector 방식은 분기의 양쪽을 Encoding하고 Loop를 펼쳐야 하며, Trace가 모든 경로를 담는다고 설명함. 그 예로 Scroll을 듦
+
+- Scroll이 쓰던 zkEVM Circuit의 문서는 다르게 설명함
+
+    - EVM Circuit은 Execution Trace의 단계를 따라 실행 단계마다 Constraint를 검([Scroll EVM Circuit 문서](https://hackmd.io/@huwenqing0606/BJF7RZad2))
+
+    - Opcode는 (code_hash, index, opcode) 조합으로 Bytecode Table에서 Lookup함([zkEVM 문서](https://privacy-scaling-explorations.github.io/zkevm-docs/architecture/evm-circuit.html))
+
+    - JUMP와 JUMPI에서는 PC를 목적지로 바꾸고, 목적지가 JUMPDEST인지 확인함([Opcode Fetching](https://privacy-ethereum.github.io/zkevm-docs/architecture/evm-circuit/opcode-fetching.html))
+
+**⇒ 이 구현에서는 실제로 실행한 단계만 Trace에 있고, Program은 별도 Table에서 PC로 조회한다. 논문이 ROM 방식의 특징으로 든 것을, 논문이 Selector 방식의 예로 든 구현이 갖고 있다. "고정된 Circuit이면 분기의 양쪽을 넣고 Loop를 펼쳐야 한다"는 설명은 Program마다 Circuit을 만드는 방식에만 해당한다.**
+
+**행 사이의 Constraint**
+
+- 논문: PLONKish의 Constraint를 한 행 안의 것과 이웃한 두 행 사이의 것으로 설명함
+
+- halo2 문서: Constraint의 변수는 현재 행의 Cell뿐 아니라 현재 행을 기준으로 한 다른 행의 Cell도 가리킬 수 있고, Equality Constraint로 임의의 두 Cell이 같다는 조건을 걸 수 있음([halo2 Book](https://zcash.github.io/halo2/concepts/arithmetization.html))
+
+**AIR와 zkEVM**
+
+- 논문: AIR는 Production zkEVM에서 쓰이지 않는다고 정리함
+
+- Polygon Zero의 Type 1 zkEVM은 3차 Constraint를 쓰는 AIR 기반 STARK로 설계됨([evm_arithmetization](https://docs.rs/evm_arithmetization)). 논문이 다룬 Polygon zkEVM과는 별개의 구현임
+
+**R1CS와 Recursion**
+
+- 논문: 비교 표에서 R1CS는 Recursion을 지원하지 않는다고 표시함
+
+- Nova는 Relaxed R1CS에 대한 Folding Scheme으로 Incrementally Verifiable Computation을 구성함([Nova](https://eprint.iacr.org/2021/370))
+
+**Type을 정하는 기준**
+
+- 논문: Register 기반 Stack은 Type 4, IR 기반 Rewrite는 Type 2.5 이하로 대응시킴
+
+- 이 분류의 출처인 [Vitalik Buterin의 글](https://vitalik.eth.limo/general/2022/08/04/zkevm.html)에서 Type은 Ethereum, EVM과 얼마나 동등한지로 정해짐. 내부에서 다른 Instruction Set을 쓰더라도 원래 Bytecode의 실행을 그대로 증명하면 높은 Type이 될 수 있음. 아래의 Scroll과 Taiko처럼 범용 zkVM 위에서 EVM 실행 Program을 증명하는 구조가 그 예임
+
+본문에 표시한 나머지 항목(Full Node와 Light Client, 결정론의 조건, Gas 부족 시 남는 변경, State Diff를 공개하는 Rollup, Knowledge Soundness, Trusted Setup이 없는 SNARK, Schwartz-Zippel 상한의 분자, JUMPI의 조건 값과 JUMPDEST, Memory의 가장 최근 쓰기, Recursion 식의 연결 조건, zkVM에서 Bug의 위치)도 같은 종류다.
+
 ### 논문이 다룬 구현체의 현재 상태
 
 논문은 다섯 구현체를 "Production zkEVM"으로 다루지만, 그중 셋은 논문이 설명한 Constraint 수준 설계를 더는 쓰지 않거나 운영을 종료했다.
@@ -923,10 +1005,10 @@ Solution 1~4의 기법 중 일부는 EVM의 의미를 유지하고, 일부는 �
 
 - **Polygon zkEVM**: Mainnet Beta는 2026년 7월에 Sequencer 운영을 종료함([Polygon](https://www.polygon.technology/polygon-zkevm)). 종료 계획은 2025년에 공지됨([Polygon Forum](https://forum.polygon.technology/t/sunsetting-polygon-zkevm-mainnet-beta-in-2026/21020))
 
-**⇒ Scroll과 Taiko는 논문이 "EVM을 Emulation하는 zkVM"으로 분류한 구조, 즉 범용 zkVM 위에서 EVM 실행 Program을 증명하는 방식으로 옮겼다. 논문의 종합 비교 표는 각 Project의 현재 구조가 아니라 자체 zkEVM Circuit을 쓰던 시기의 설계에 대한 정리로 읽어야 한다.** (이 문장은 위 사실에서 내린 해석이다.)
+**⇒ Scroll과 Taiko는 논문이 "EVM을 Emulation하는 zkVM"으로 분류한 구조, 즉 범용 zkVM 위에서 EVM 실행 Program을 증명하는 방식으로 옮겼다. 논문의 종합 비교 표는 두 Project의 현재 구조를 설명하지 않는다. 그 표가 이전 설계를 정확히 기술했는지는 이 글에서 확인하지 않았다.**
 
 ### 결론
 
-이 논문은 zkEVM이 EVM의 실행을 Constraint로 옮기는 방법을 Arithmetization, Constraint Dispatch, Semantic Rewrite, Recursion의 네 층으로 정리한 Survey다. 핵심은 EVM의 설계(Dynamic Control Flow, 불규칙한 Opcode, 256-bit 연산, 멀리 떨어진 단계 사이의 의존)가 Circuit의 요구(고정된 구조, 저차 Constraint, 유한체 연산, 행 단위 Constraint)와 충돌한다는 것이고, Selector, Lookup, ROM, Auxiliary Table, Memory Table, Read-Only Stack, IR이 그 충돌을 푸는 기법이다. 기법을 EVM의 의미를 바꾸지 않는 것과 바꾸는 것으로 나누면, 바꾸는 정도가 Type 1~4의 호환성 분류로 이어진다. 논문의 결론은 호환성과 증명 효율을 동시에 최적화할 수 없다는 것이다.
+이 논문은 zkEVM이 EVM의 실행을 Constraint로 옮기는 방법을 Arithmetization, Constraint Dispatch, Semantic Rewrite, Recursion의 네 층으로 정리한 Survey다. 핵심은 EVM의 설계(Dynamic Control Flow, 불규칙한 Opcode, 256-bit 연산, 멀리 떨어진 단계 사이의 의존)가 Circuit의 요구(고정된 구조, 저차 Constraint, 유한체 연산, 행 단위 Constraint)와 충돌한다는 것이고, Selector, Lookup, ROM, Auxiliary Table, Memory Table, Read-Only Stack, IR이 그 충돌을 푸는 기법이다. 논문은 기법을 EVM의 의미를 바꾸지 않는 것과 바꾸는 것으로 나누고, 바꾸는 정도를 Type 1~4의 호환성 분류와 연결한다. 논문은 호환성과 증명 효율을 동시에 최적화할 수 없다고 결론짓는다. 이는 비교한 설계에서 관찰한 절충이며 증명된 명제는 아니다.
 
-구현체별 분류는 그대로 인용하기 어렵다. 같은 Project에 대한 서술이 논문 안에서 엇갈리고, Proof System과 Type 분류가 공식 자료와 다르며, 대상 구현체 다수가 이후 구조를 바꾸었다. 구현체에 대한 사실은 각 Project의 문서로 다시 확인해야 한다.
+기법의 설명에도 단순화되었거나 반례가 있는 부분이 있다. 구현체별 분류는 그대로 인용하기 어렵다. 같은 Project에 대한 서술이 논문 안에서 엇갈리고, Proof System과 Type 분류가 공식 자료와 다르며, 대상 구현체 다수가 이후 구조를 바꾸었다. 구현체에 대한 사실은 각 Project의 문서로 다시 확인해야 한다.
