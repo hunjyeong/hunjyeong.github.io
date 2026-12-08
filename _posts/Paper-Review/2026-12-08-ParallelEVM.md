@@ -19,9 +19,7 @@ tags: [Blockchain, Ethereum, EVM, Parallel Execution, Concurrency Control]
 ## TL;DR
 
 - **무엇을**: Ethereum Virtual Machine(EVM) 호환 Blockchain에서 Block 안의 Transaction을 병렬로 실행한다.
-
 - **왜**: Blockchain Workload는 소수의 Contract와 Storage Slot에 접근이 몰린다. 기존 Concurrency Control(동시성 제어)은 Conflict(충돌)가 생기면 Transaction 전체를 기다리게 하거나 다시 실행하므로, 이런 Workload에서는 병렬 실행의 이득이 작다.
-
 - **어떻게**: Conflict의 영향을 받는 Operation만 다시 실행한다. 이를 위해 실행 중에 Operation 사이의 Data 의존 관계를 기록하는 Static Single Assignment(SSA) Operation Log를 만들고, Optimistic Concurrency Control에 Redo Phase(Conflict에 의존하는 Operation만 다시 실행하는 단계)를 추가한다.
 
 <br />
@@ -87,9 +85,9 @@ Blockchain Workload에서는 접근이 소수의 대상에 몰린다. 논문은 
 - 약 2억 개 Storage Slot 중 0.1%가 전체 Storage 접근의 62%를 받는다.
 - 가장 많이 호출된 Contract 10개가 전체 호출의 약 25%를 차지한다. 그중 9개가 Ethereum Request for Comments 20([ERC20](https://eips.ethereum.org/EIPS/eip-20)) Token Contract이다.
 
-또한 Blockchain의 Storage 접근은 대부분 Read-Modify-Write(RMW) 형태이다. RMW는 값을 읽고, 고치고, 같은 자리에 다시 쓰는 것이다. 여러 Transaction이 같은 Storage Slot에 RMW를 하면 반드시 Conflict가 난다.
+또한 논문은 Blockchain에서 가장 흔한 Storage 접근 형태가 Read-Modify-Write(RMW)라고 적는다. RMW는 값을 읽고, 고치고, 같은 자리에 다시 쓰는 것이다. 여러 Transaction이 같은 Storage Slot에 RMW를 하면 반드시 Conflict가 난다.
 
-→ 문제: 이런 Workload에서 2PL은 Transaction이 Lock을 오래 기다리거나 순서가 앞선 Transaction에게 밀려난다. OCC는 Conflict 비율이 높아 Abort가 많아진다.
+→ 문제: 이런 Workload에서 2PL은 Transaction이 Lock을 오래 기다리거나 우선순위가 높은 Transaction에게 선점된다. OCC는 Conflict 비율이 높아 Abort가 많아진다.
 
 ### Transaction-Level Conflict Resolution의 한계
 
@@ -114,9 +112,9 @@ function transferFrom(from, to, amount) {
 - tx1: D가 `transferFrom(A, B, value1)`을 호출한다.
 - tx2: E가 `transferFrom(A, C, value2)`를 호출한다.
 
-두 Transaction은 `balances[A]`를 함께 읽고 쓰므로 Conflict가 난다. 그러나 나머지는 서로 겹치지 않는다. tx1은 `allowances[A][D]`와 `balances[B]`를 쓰고, tx2는 `allowances[A][E]`와 `balances[C]`를 쓴다. A의 잔액이 두 전송을 모두 감당할 만큼 있으면, B와 C의 잔액은 Conflict와 무관하게 같은 값만큼 늘어난다.
+두 Transaction은 `balances[A]`를 함께 읽고 쓰므로 Conflict가 난다. 그러나 나머지는 서로 겹치지 않는다. tx1은 `allowances[A][D]`와 `balances[B]`를 쓰고, tx2는 `allowances[A][E]`와 `balances[C]`를 쓴다. A의 잔액이 두 전송을 모두 감당할 만큼 있으면, B와 C의 잔액은 Conflict와 무관하게 각각 value1, value2만큼 늘어난다.
 
-→ 문제: Transaction 단위로 처리하면 `balances[A]` 하나 때문에 tx2 전체를 다시 실행해야 한다.
+→ 문제: Transaction 단위로 처리하면 `balances[A]` 하나 때문에 tx2 전체가 기다리거나, Abort되어 처음부터 다시 실행된다.
 
 ## Key Idea: Operation-Level Conflict Resolution
 
@@ -152,7 +150,7 @@ SSA Operation Log에서 각 Operation의 입력은 다음 세 가지 중 하나�
 
 1. Immediate Value(즉시 값, 실행 중에 바뀌지 않는 상수)
 2. 앞선 Operation의 출력
-3. Committed Storage Slot. 현재 Transaction의 앞선 Operation이 건드리지 않은 Storage Slot을 말한다. 이 값은 앞선 Transaction들이 Commit한 State에서 온다.
+3. Committed Storage Slot. 현재 Transaction의 앞선 Operation이 쓰지 않은 Storage Slot을 말한다. 이 값은 앞선 Transaction들이 Commit한 State에서 온다.
 
 **Why 이 구조로 해결되는가?**
 
@@ -227,7 +225,7 @@ SSA Operation Log는 Read Phase에서 실행과 함께 만들어진다. 핵심�
 
 ### Stack: Shadow Stack
 
-`def.stack[i]`는 i번째 Stack 입력을 만든 Entry의 LSN이다. 그 입력이 상수이면 NULL이다.
+`def.stack[i]`는 i번째 Stack 입력을 만든 Entry의 LSN이다. 그 입력이 앞선 Log Entry의 결과가 아니면 NULL이다.
 
 이 값을 채우기 위해 Shadow Stack을 둔다. Shadow Stack은 실제 Stack과 같은 모양으로 움직이며, 실제 Stack의 각 항목이 어느 Entry의 결과인지를 담는다.
 
@@ -250,7 +248,7 @@ SSA Operation Log는 Read Phase에서 실행과 함께 만들어진다. 핵심�
 SLOAD는 두 종류로 나뉜다.
 
 - Type I: Committed Storage Slot을 읽는다. 같은 Transaction의 앞선 Operation과 무관하므로 `def.storage`는 NULL이다.
-- Type II: 같은 Transaction의 앞선 SSTORE가 쓴 값을 읽는다. `def.storage`는 가장 최근 SSTORE의 LSN이다.
+- Type II: 같은 Transaction의 앞선 SSTORE가 쓴 값을 읽는다. `def.storage`는 같은 Storage Slot에 쓴 가장 최근 SSTORE의 LSN이다.
 
 둘을 구분하기 위해 Transaction마다 두 개의 대응표를 유지한다.
 
@@ -288,20 +286,20 @@ Memory를 읽는 Operation의 `def.memory`에는 `<start, len, lsn, offset>` 형
 
 ### Constraint Guard Generation
 
-Constraint Guard는 `ASSERT_EQ` Log Entry로 기록된다. 이 Entry는 Read Phase에서 관찰한 값과, 그 값을 만든 Definition Operation의 LSN을 담는다. Redo Phase에서는 기록된 값과 Definition Operation의 현재 Result를 비교한다. 같으면 통과이고, 다르면 Redo는 실패한다.
+Constraint Guard는 `ASSERT_EQ` Log Entry로 기록된다. 논문이 구체적인 형식을 설명하는 것은 Control-Flow Constraint이다. 이 경우 Entry는 Read Phase에서 관찰한 입력값과, 그 값을 만든 Definition Operation의 LSN을 담는다. Redo Phase에서는 기록된 값과 Definition Operation의 현재 Result를 비교한다. 같으면 통과이고, 다르면 Redo는 실패한다. Data-Flow Constraint는 같은 `ASSERT_EQ`로 주소 입력을 고정한다고 설명한다. Gas-Flow Constraint는 `ASSERT_EQ`로 Gas 비용이 같은지 확인한다고만 설명한다.
 
 Constraint는 세 종류이다.
 
 | 종류 | 보장하는 것 | 생성 조건 |
 | --- | --- | --- |
-| Control-Flow Constraint | Redo의 실행 경로가 Read Phase의 실행 경로와 같다 | JUMPI의 조건이나 JUMP의 목적지가 상수가 아닐 때 (대응하는 Shadow Stack 항목이 NULL이 아닐 때) |
+| Control-Flow Constraint | Redo의 실행 경로가 Read Phase의 실행 경로와 같다 | JUMPI, JUMP 같은 Control-Flow Operation의 입력(분기 조건, 목적지)이 상수가 아닐 때. 대응하는 Shadow Stack 항목이 NULL이 아닌 경우이다 |
 | Data-Flow Constraint | Operation 사이의 Data 의존 관계가 그대로이다 | MLOAD, MSTORE처럼 Runtime Context에 접근하는 Operation의 대상 주소가 상수가 아닐 때 |
 | Gas-Flow Constraint | Transaction의 총 Gas 비용이 그대로이다 | Gas 비용이 실행 상황에 따라 달라지는 Instruction마다 |
 
 각 Constraint가 필요한 이유는 다음과 같다.
 
-- Control-Flow: 분기 방향이 바뀌면 실행되는 Operation의 열 자체가 달라진다. 이 경우 Log는 더 이상 Transaction의 실행을 대표하지 못한다. 예시의 `require`는 조건 분기로 Compile되므로 여기에 해당한다.
-- Data-Flow: MSTORE의 대상 주소가 바뀌면 그 값을 읽는 Operation이 달라진다. Log에 기록된 의존 관계가 틀려지므로, Conflict에 의존하는 Operation을 올바르게 찾을 수 없다.
+- Control-Flow: 분기 방향이 바뀌면 실행되는 Operation의 열 자체가 달라진다. 이 경우 Log는 더 이상 Transaction의 실행을 대표하지 못한다. 예시의 `require` 지점에 들어간 `ASSERT_EQ`는 비교 결과를 고정해 분기 방향을 유지하므로 이 종류로 볼 수 있다. 논문이 예시의 Constraint Guard가 어느 종류인지 명시하지는 않는다.
+- Data-Flow: MSTORE의 대상 주소가 바뀌면 그 값을 읽는 Operation이 달라진다. Log에 기록된 의존 관계가 틀려지므로, Conflict에 의존하는 Operation을 올바르게 찾을 수 없다. 논문의 정확성 증명은 Storage Operation의 대상 Storage Slot도 이 Constraint로 고정된다고 전제한다.
 - Gas-Flow: EVM Instruction은 Gas 비용이 고정인 것과 실행 상황에 따라 달라지는 것으로 나뉜다. 예를 들어 SSTORE는 Slot을 0에서 0이 아닌 값으로 바꿀 때가 그 반대보다 비싸다. Gas 총량이 달라지면 Transaction Fee가 달라지므로, 다시 실행한 Operation의 Gas 비용이 처음과 같아야 한다.
 
 ### Definition-Use Graph
@@ -371,8 +369,8 @@ Block-STM 원 논문은 Diem Benchmark에서 20배, Aptos Benchmark에서 17배�
 
 ### 조건별 실험
 
-- **Thread 수**: 1개부터 16개까지 바꾸어 측정했다. 논문은 ParallelEVM이 2PL, OCC, Block-STM보다 높은 Speedup과 더 나은 확장성을 보인다고 서술한다.
-- **Contention(경합)**: ERC20 Transaction으로 Block을 채우고 Conflict가 나는 Transaction의 비율을 조절했다. 0%는 Conflict가 전혀 없는 경우이고, 100%는 첫 Transaction을 뺀 모두가 Conflict를 만나는 경우이다. 비율이 낮을 때는 ParallelEVM, OCC, Block-STM의 Speedup이 비슷하다. 비율이 높아질수록 ParallelEVM과 나머지의 차이가 커진다. 그래프에서 읽은 근삿값으로, 100%에서 ParallelEVM은 약 4배, Block-STM은 약 2배, OCC는 2배 미만, 2PL은 1배 미만이다.
+- **Thread 수**: 1개부터 16개까지 바꾸어 측정했다. 논문은 ParallelEVM이 2PL, OCC, Block-STM보다 높은 Speedup과 더 나은 확장성을 보인다고 서술한다. 그래프에서 읽은 근삿값으로, 16 Thread에서 ParallelEVM은 약 4.2배, Block-STM은 약 2.8배, OCC는 약 2.5배, 2PL은 약 1.2배이다.
+- **Contention(경합)**: ERC20 Transaction으로 Block을 채우고 Conflict가 나는 Transaction의 비율을 조절했다. 0%는 Conflict가 전혀 없는 경우이고, 100%는 첫 Transaction을 뺀 모두가 Conflict를 만나는 경우이다. 비율이 낮을 때는 ParallelEVM, OCC, Block-STM의 Speedup이 비슷하다. 비율이 높아질수록 ParallelEVM과 나머지의 차이가 커진다. 그래프에서 읽은 근삿값으로, 0%에서는 네 Algorithm 모두 약 10배이고, 100%에서 ParallelEVM은 약 4배, Block-STM은 약 2배, OCC는 2배 미만, 2PL은 1배 미만이다.
 - **Block당 Transaction 수**: 논문은 현재 Ethereum의 Block이 보통 200개를 넘지 않는 Transaction을 담는다고 적는다. Block 크기를 키워 가며 모의 실험한 결과, Transaction 수가 늘수록 Speedup이 꾸준히 커졌다. 그래프에서 읽은 근삿값으로, 100개일 때 약 4배이고 1,000개일 때 약 7배이다.
 
 ### 다른 최적화와의 결합
@@ -399,7 +397,9 @@ Block-STM 원 논문은 Diem Benchmark에서 20배, Aptos Benchmark에서 17배�
 | Redo Phase에서 Conflict가 해결된 비율 | Conflict가 난 Transaction의 87% |
 | Memory 사용량 | ParallelEVM 평균 9.48GB, 공식 Geth 9.08GB (4.41% 증가) |
 
-Log가 Instruction 수의 5.0%로 줄어드는 이유는 PUSH, POP 같은 Stack 조작 Instruction과 Storage Slot에 의존하지 않는 Instruction이 Log에 들어가지 않기 때문이다. 따라서 Log 전체를 다시 실행하는 최악의 경우에도 OCC가 Transaction 전체를 다시 실행하는 것보다 적은 일을 한다.
+Log가 Instruction 수의 5.0%로 줄어드는 이유는 PUSH, POP 같은 Stack 조작 Instruction과 Storage Slot에 의존하지 않는 Instruction이 Log에 들어가지 않기 때문이다. 논문은 이를 근거로, Log의 모든 Entry를 다시 실행해야 하는 경우에도 OCC가 Transaction 전체를 다시 실행하는 것보다 효율적이라고 설명한다.
+
+87%라는 수치에서, Conflict가 난 Transaction의 나머지 13%는 Redo에 실패해 전체를 다시 실행한다는 것을 알 수 있다. Conflict가 없는 경우에 대해 논문은 ParallelEVM의 Overhead가 OCC와 비교해 무시할 만하다고 적는다.
 
 ## Related Work와의 차이
 
@@ -419,7 +419,7 @@ Log가 Instruction 수의 5.0%로 줄어드는 이유는 PUSH, POP 같은 Stack 
 
 ## 검토
 
-논문을 읽으며 확인한 점이다. 앞의 네 항목은 논문 안의 표기 문제이고, 뒤의 다섯 항목은 논문에 설명이 없는 부분이다.
+논문을 읽으며 확인한 점이다. 논문 안의 표기 문제, 논문에 설명이 없는 부분, 외부 자료와 대조한 점으로 나눈다.
 
 **표기 문제**
 
@@ -427,14 +427,21 @@ Log가 Instruction 수의 5.0%로 줄어드는 이유는 PUSH, POP 같은 Stack 
 2. Memory Overhead를 설명하는 문장의 주어가 System 이름이 아니라 "name"으로 인쇄되어 있다. 조판 오류로 판단한다.
 3. Write Phase 설명은 "두 Phase가 모두 실패하면 Abort한다"고 적는다. Redo Phase는 Validation에 실패한 Transaction만 들어가므로, 정확한 조건은 "Validation에 실패하고 Redo에도 실패하면"이다.
 4. `ASSERT_EQ` Entry의 표기가 본문과 Algorithm에서 다르다. 본문은 관찰한 값을 `operands` Field에, Definition Operation의 LSN을 `def.stack` Field에 둔다고 설명한다. Algorithm은 둘을 `operands.value`와 `operands.lsn`으로 쓴다.
+5. Committed Storage Slot의 정의가 두 곳에서 다르다. 주석은 "현재 Transaction의 앞선 Operation이 건드리지 않은 Slot"이라고 하고, Storage Log 생성 설명은 "앞선 Transaction이 쓴 Slot"이라고 한다. 실제 판정 규칙은 `latest_writes`에 없는 Slot, 곧 현재 Transaction이 아직 쓰지 않은 Slot이다. 이 글은 판정 규칙을 따랐다.
 
 **설명이 없는 부분**
 
-5. 평균 4.28배를 측정할 때의 Thread 수가 명시되어 있지 않다. 실험 Machine은 16 Thread이고, Thread 수별 그래프에서 16 Thread일 때의 ParallelEVM 값이 이 평균과 비슷하다(그래프에서 읽은 값).
-6. 정확성 검증은 첫 1,400만 Block에 대해 이루어졌고, 성능 평가는 Block 14,000,000부터 15,000,000에 대해 이루어졌다. 두 구간이 다르다.
-7. Prefetch와 결합한 실험에서 2PL + Prefetch(2.23배)는 Prefetch만 쓴 경우(2.89배)보다 낮다. 논문은 이 결과를 따로 설명하지 않는다.
-8. Redo Phase의 입력은 Conflict가 난 Storage Slot이다. Balance나 Nonce처럼 Storage Slot이 아닌 State에서 Conflict가 났을 때의 처리는 본문에 서술되어 있지 않다.
-9. 동기 부분은 Source 한 줄만 다시 실행하면 된다고 설명하지만, SSA Operation Log 예시에서는 잔액 `require`에 해당하는 Operation(L7, L8)도 함께 다시 실행된다. 앞의 설명은 단순화한 것이다.
+6. 평균 4.28배를 측정할 때의 Thread 수가 명시되어 있지 않다. 실험 Machine은 16 Thread이다. Thread 수별 그래프에서 16 Thread일 때의 네 Algorithm 값(그래프에서 읽은 값)이 평균 Speedup 표의 값과 거의 같으므로, 16 Thread에서의 결과로 추정한다.
+7. 정확성 검증은 첫 1,400만 Block에 대해 이루어졌고, 성능 평가는 Block 14,000,000부터 15,000,000에 대해 이루어졌다. 두 구간이 다르다.
+8. Prefetch와 결합한 실험에서 2PL + Prefetch(2.23배)는 Prefetch만 쓴 경우(2.89배)보다 낮다. 논문은 이 결과를 따로 설명하지 않는다.
+9. Pre-execution 실험(8.81배)의 조건이 적혀 있지 않다. Prefetch를 함께 썼는지, 미리 실행한 Transaction의 비율이 얼마인지 알 수 없다.
+10. Redo Phase의 입력은 Conflict가 난 Storage Slot이다. Balance나 Nonce처럼 Storage Slot이 아닌 State에서 Conflict가 났을 때의 처리는 본문에 서술되어 있지 않다.
+11. Gas-Flow Constraint의 `ASSERT_EQ`가 무엇과 무엇을 비교하는지, 다시 실행한 Operation의 Gas 비용을 어떻게 구하는지는 서술되어 있지 않다. 또한 논문은 SSTORE를 Gas 비용이 달라지는 Instruction의 예로 들지만, tx2의 SSA Operation Log 예시에는 SSTORE에 대한 `ASSERT_EQ`가 없다. 예시가 이를 생략한 것으로 판단한다.
+12. 동기 부분은 Source 한 줄만 다시 실행하면 된다고 설명하지만, SSA Operation Log 예시에서는 잔액 `require`에 해당하는 Operation(L7, L8)도 함께 다시 실행된다. 앞의 설명은 단순화한 것이다.
+
+**외부 자료와 대조한 점**
+
+13. 논문은 Block-STM 원 논문의 수치를 Diem 20배, Aptos 17배라고만 적고, 자신의 실험과의 차이를 Workload의 차이로 설명한다. [Block-STM 논문](https://arxiv.org/abs/2203.06871)에서 이 수치는 32 Thread에서의 최댓값이다. 같은 논문의 16 Thread 수치는 Diem 13배, Aptos 12배이다. 이 논문의 실험 Machine은 16 Thread이므로, 두 결과의 차이에는 Workload뿐 아니라 Thread 수의 차이도 들어 있다.
 
 ## 결론
 
